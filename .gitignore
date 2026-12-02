@@ -1,0 +1,10 @@
+.env
+*.pyc
+__pycache__/
+*.sqlite3
+.pytest_cache/
+.venv/
+venv/
+.DS_Store
+celerybeat-schedule*
+celerybeat.pid
