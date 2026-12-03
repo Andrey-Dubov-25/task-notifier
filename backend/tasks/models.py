@@ -1,5 +1,5 @@
 from django.contrib.auth import get_user_model
-from django.db import models
+from django.db import models, transaction
 
 User = get_user_model()
 
@@ -62,8 +62,12 @@ class Task(models.Model):
         return self.title
 
     def save(self, *args, **kwargs):
-        """
-        Сохраняет задачу и при смене исполнителя ставит уведомление в Celery.
+        """Сохраняет задачу и при смене исполнителя ставит уведомление в
+        Celery.
+
+        Отправка планируется через `transaction.on_commit`, чтобы уведомление
+        не ушло, если транзакция откатится. Вне транзакции колбэк срабатывает
+        сразу после `save()`.
         """
         from .tasks import send_task_notification
 
@@ -78,4 +82,7 @@ class Task(models.Model):
         super().save(*args, **kwargs)
 
         if self.assignee_id and self.assignee_id != previous_assignee_id:
-            send_task_notification.delay(self.pk)
+            task_pk = self.pk
+            transaction.on_commit(
+                lambda: send_task_notification.delay(task_pk)
+            )
