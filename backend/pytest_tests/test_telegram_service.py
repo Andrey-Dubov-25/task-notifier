@@ -3,12 +3,24 @@ from unittest.mock import patch
 import pytest
 from tasks.models import Task
 from tasks.services import telegram
+from tasks.services.telegram import TelegramTransientError
+from telegram.error import (
+    BadRequest,
+    Forbidden,
+    NetworkError,
+    RetryAfter,
+    TimedOut,
+)
 
 
-def _close_run(coro):
-    """Закрывает корутину, чтобы не было RuntimeWarning 'never awaited'."""
-    coro.close()
-    return None
+def _close_and_raise(exc):
+    """side_effect для мока asyncio.run: закрывает корутину и поднимает exc."""
+
+    def _inner(coro):
+        coro.close()
+        raise exc
+
+    return _inner
 
 
 def test_send_returns_true_on_success(settings):
@@ -17,7 +29,7 @@ def test_send_returns_true_on_success(settings):
     with (
         patch('tasks.services.telegram.Bot'),
         patch(
-            'tasks.services.telegram.asyncio.run', side_effect=_close_run
+            'tasks.services.telegram.asyncio.run', side_effect=_close_and_raise
         ) as run,
     ):
         assert telegram.send_telegram_message('123', 'hi') is True
@@ -38,18 +50,54 @@ def test_send_returns_false_without_token(settings):
     assert telegram.send_telegram_message('123', 'hi') is False
 
 
-def test_send_returns_false_on_exception(settings):
-    """Исключение при отправке перехватывается, возвращается False."""
+def test_send_returns_false_on_forbidden(settings):
+    """Forbidden — постоянная ошибка: False, без проброса."""
     settings.TELEGRAM_BOT_TOKEN = 'test-token'
-
-    def _close_and_raise(coro):
-        coro.close()
-        raise Exception('boom')
-
     with patch(
-        'tasks.services.telegram.asyncio.run', side_effect=_close_and_raise
+        'tasks.services.telegram.asyncio.run',
+        side_effect=_close_and_raise(Forbidden('bot was blocked')),
     ):
         assert telegram.send_telegram_message('123', 'hi') is False
+
+
+def test_send_returns_false_on_bad_request(settings):
+    """BadRequest — постоянная ошибка: False, без проброса."""
+    settings.TELEGRAM_BOT_TOKEN = 'test-token'
+    with patch(
+        'tasks.services.telegram.asyncio.run',
+        side_effect=_close_and_raise(BadRequest('chat not found')),
+    ):
+        assert telegram.send_telegram_message('123', 'hi') is False
+
+
+@pytest.mark.parametrize(
+    'exc',
+    [
+        NetworkError('connection reset'),
+        TimedOut('timeout'),
+        RetryAfter(5),
+    ],
+)
+def test_send_raises_transient_on_retryable_error(settings, exc):
+    """NetworkError/TimedOut/RetryAfter → TelegramTransientError."""
+    settings.TELEGRAM_BOT_TOKEN = 'test-token'
+    with patch(
+        'tasks.services.telegram.asyncio.run',
+        side_effect=_close_and_raise(exc),
+    ):
+        with pytest.raises(TelegramTransientError):
+            telegram.send_telegram_message('123', 'hi')
+
+
+def test_send_raises_on_unexpected_error(settings):
+    """Неизвестное исключение не глотается — пробрасывается наверх."""
+    settings.TELEGRAM_BOT_TOKEN = 'test-token'
+    with patch(
+        'tasks.services.telegram.asyncio.run',
+        side_effect=_close_and_raise(RuntimeError('boom')),
+    ):
+        with pytest.raises(RuntimeError, match='boom'):
+            telegram.send_telegram_message('123', 'hi')
 
 
 @pytest.mark.django_db
