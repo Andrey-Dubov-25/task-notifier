@@ -45,3 +45,9 @@
 - Логика отправки — в `services/telegram.py`; Celery-задача только достаёт
   `Task` из БД и вызывает сервис.
 - В тестах `.delay()` мокается, реальные сообщения не отправляются.
+- `send_telegram_message`:
+  - `Forbidden` / `BadRequest` / `Unauthorized` → логирует, возвращает `False`.
+  - `NetworkError` / `TimedOut` / `RetryAfter` → оборачивает в
+    `TelegramTransientError` и пробрасывает (ретраится Celery).
+  - Любое другое исключение → логирует и пробрасывает.
+- `send_task_notification` ретраится **только** при `TelegramTransientError`.
